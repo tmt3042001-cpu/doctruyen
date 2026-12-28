@@ -259,6 +259,10 @@
 
 <div class="toolbar" id="main-toolbar">
     <div class="pull-tab" id="pull-tab" onclick="toggleToolbarManual()">▲</div>
+<select id="voice-mode" aria-label="Giọng đọc" title="Chọn giọng đọc" style="max-width:130px;background:var(--bg-container);color:var(--text-color);font-size:14px;padding:7px 6px;border:1px solid var(--border-color);border-radius:7px">
+    <option value="diemdam">Điềm Đạm</option>
+    <option value="device">Giọng máy</option>
+</select>
 <select id="books" aria-label="Chọn truyện" title="Chuyển truyện">
     <option value="cc">Chung Cực Truyền Kỳ</option>
     <option value="hc12">Hoang Cổ Thánh Thể 12</option>
@@ -316,6 +320,7 @@
     </div>
 </div>
 
+<div role="status" hidden id="voice-status" style="position:fixed;bottom:72px;left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;z-index:1001;font:14px/1.5 sans-serif;background:#243833;color:white;padding:9px 14px;border-radius:12px"></div>
 <div class="overlay" id="overlay" onclick="toggleTOC()"></div>
 <div class="toc-sidebar" id="toc-sidebar">
     <div class="toc-header">
@@ -346,7 +351,7 @@
     window.addEventListener('pageshow', () => books.value = book);
     books.onchange = () => {
         const next = books.value;
-        if (synth) synth.cancel();
+        if (synth) halt();
         location.assign(location.pathname + (next === 'home' ? '' : '?truyen=' + next));
     };
     if (online) {
@@ -459,7 +464,7 @@
             let tab = document.getElementById('pull-tab');
             
             if (toolbar && tab && !isMenuManuallyClosed) {
-                if (winScroll > lastScrollTop && winScroll > 150) {
+                if (!isSpeaking && winScroll > lastScrollTop && winScroll > 150) {
                     toolbar.classList.add('hide-menu');
                     tab.innerText = "▼";
                 } else if (winScroll < lastScrollTop) {
@@ -611,6 +616,92 @@
         return chunks;
     }
 
+    const voiceChoice = document.getElementById('voice-mode');
+    const notice = document.getElementById('voice-status');
+    let engine, ctx, source, queue, epoch=0, counter=0, pending=new Map(), autoTimer;
+    voiceChoice.value = online && localStorage.getItem('voice-online') !== 'device' ? 'diemdam' : 'device';
+    voiceChoice.hidden = !online;
+    const useDiemDam=()=>online && voiceChoice.value==='diemdam';
+    function announce(text=''){
+        notice.textContent=text;
+        notice.hidden=!text;
+    }
+    function halt(){
+        epoch++;
+        clearTimeout(autoTimer);
+        if(source){source.onended=null;source.stop();source.disconnect();source=null;}
+        if(currentUtterance){currentUtterance.onend=null;currentUtterance.onerror=null;}
+        synth?.cancel();
+        announce();
+    }
+    function failed(err){
+        console.warn('Điềm Đạm',err);
+        engine?.terminate();engine=null;
+        for(const job of pending.values()) job.resolve(null);
+        pending.clear();queue=null;
+        if(isSpeaking && useDiemDam()){
+            toggleAudio();
+            voiceChoice.value='device';
+            announce('Không tải được Điềm Đạm. Nhấn Đọc để dùng giọng máy hoặc chọn lại Điềm Đạm để thử lại.');
+        }
+    }
+    function makeAudio(text){
+        if(!engine){
+            engine=new Worker('diemdam.js');
+            engine.onerror=e=>failed(e.message);
+            engine.onmessage=({data})=>{
+                if(data.error)return failed(data.error);
+                if(data.status){
+                    if(isSpeaking && useDiemDam() && !source)announce(data.status);
+                    return;
+                }
+                const job=pending.get(data.id);
+                pending.delete(data.id);
+                job?.resolve(data.audio);
+            };
+        }
+        const id=++counter;
+        return new Promise(resolve=>{
+            pending.set(id,{resolve});
+            engine.postMessage({id,text});
+        });
+    }
+    async function narrate(index,done){
+        const stamp=epoch;
+        try {
+            announce('Đang tạo giọng đọc…');
+            const key=currentChapterIndex+'-'+index;
+            const samples=await (queue?.key===key ? queue.audio : makeAudio(sentenceArray[index]));
+            if(stamp!==epoch || !samples || !isSpeaking)return;
+            if(ctx.state!=='running')await ctx.resume();
+            if(stamp!==epoch)return;
+            const data=ctx.createBuffer(1,samples.length,22050);
+            data.copyToChannel(samples,0);
+            source=ctx.createBufferSource();
+            source.buffer=data;
+            source.playbackRate.value=currentSpeed;
+            source.connect(ctx.destination);
+            source.onended=()=>{
+                if(stamp!==epoch)return;
+                source.disconnect();source=null;done();
+            };
+            source.start();
+            announce();
+            queue=index+1<sentenceArray.length ? {key:currentChapterIndex+'-'+(index+1),audio:makeAudio(sentenceArray[index+1])}:null;
+        }catch(e){if(stamp===epoch)failed(e);}
+    }
+    voiceChoice.onchange=()=>{
+        if(isSpeaking)toggleAudio();
+        announce();
+        localStorage.setItem('voice-online',voiceChoice.value);
+        if(!useDiemDam() && engine){
+            engine.terminate();engine=null;queue=null;
+            for(const job of pending.values())job.resolve(null);
+            pending.clear();
+        }
+    };
+    window.addEventListener('pagehide',()=>{if(isSpeaking)toggleAudio();});
+
     function playNextSentence() {
         if (!isSpeaking) return;
         if (checkSleepTimer()) return;
@@ -628,8 +719,8 @@
             
             if (currentChapterIndex < chapters.length - 1) {
                 changeChapter(1);
-                setTimeout(() => {
-                    if (currentChapterIndex < chapters.length) {
+                autoTimer=setTimeout(() => {
+                    if (!isSpeaking && currentChapterIndex < chapters.length) {
                         toggleAudio();
                     }
                 }, 600);
@@ -640,12 +731,7 @@
         }
 
         let textToSpeak = sentenceArray[currentSentenceIndex];
-        currentUtterance = new SpeechSynthesisUtterance(textToSpeak);
-        const voice = getVietnameseFemaleVoice();
-        if (voice) currentUtterance.voice = voice;
-        currentUtterance.rate = currentSpeed;
-
-        currentUtterance.onend = () => {
+        const done = () => {
             if (isUserStopping) return; 
             
             currentSentenceIndex++;
@@ -660,6 +746,15 @@
             playNextSentence();
         };
 
+        if (useDiemDam()) return narrate(currentSentenceIndex,done);
+        if(!synth){toggleAudio();announce('Thiết bị không hỗ trợ giọng máy.');return;}
+        currentUtterance = new SpeechSynthesisUtterance(textToSpeak);
+        const voice = getVietnameseFemaleVoice();
+        if (voice) currentUtterance.voice = voice;
+        currentUtterance.rate = currentSpeed;
+
+        currentUtterance.onend=done;
+        currentUtterance.lang='vi-VN';
         currentUtterance.onerror = (e) => {
             if (isUserStopping || e.error === 'interrupted' || e.error === 'canceled') return;
             currentSentenceIndex++;
@@ -675,17 +770,17 @@
 
         if (isSpeaking) {
             isUserStopping = true;
-            synth.cancel();
+            halt();
             isSpeaking = false;
             stopBackgroundKeepAlive();
             btn.innerText = "▶ Đọc";
             btn.classList.remove('audio-active');
         } else {
-            synth.cancel();
+            halt();
 
             const contentElem = document.getElementById('chapter-content');
-            if (!contentElem) return;
-            const fullText = contentElem.innerText;
+            if (!contentElem || !chapters[currentChapterIndex]) return;
+            const fullText = chapters[currentChapterIndex].content;
             if (!fullText) return;
 
             sentenceArray = chunkText(fullText);
@@ -694,6 +789,16 @@
             currentSentenceIndex = savedProgress ? parseInt(savedProgress) : 0;
             if (currentSentenceIndex >= sentenceArray.length) currentSentenceIndex = 0;
 
+            if(useDiemDam()){
+                try {
+                    ctx ||= new (window.AudioContext || window.webkitAudioContext)();
+                    ctx.resume().catch(failed);
+                } catch(e) {
+                    voiceChoice.value='device';
+                    announce('Thiết bị chưa hỗ trợ Điềm Đạm. Nhấn Đọc để dùng giọng máy.');
+                    return;
+                }
+            }
             isSpeaking = true;
             isUserStopping = false;
             btn.innerText = "⏸ Dừng";
@@ -706,7 +811,7 @@
                 setupMediaSession(chapters[currentChapterIndex].title);
             }
 
-            setTimeout(() => {
+            autoTimer=setTimeout(() => {
                 if (isSpeaking) playNextSentence();
             }, 100);
         }
@@ -714,10 +819,12 @@
 
     function changeSpeed(val) {
         currentSpeed = parseFloat(val);
+        if(useDiemDam()){if(source) source.playbackRate.value=currentSpeed;return;}
         if (isSpeaking) {
             isUserStopping = true;
-            synth.cancel();
-            setTimeout(() => {
+            halt();
+            autoTimer=setTimeout(() => {
+                if(!isSpeaking)return;
                 isUserStopping = false;
                 playNextSentence();
             }, 150);
@@ -1009,11 +1116,12 @@
     }
 
     function renderChapter() {
+        clearTimeout(autoTimer);queue=null;
         if (chapters.length === 0) return;
         
         if (isSpeaking) {
             isUserStopping = true;
-            synth.cancel();
+            halt();
             isSpeaking = false;
             stopBackgroundKeepAlive();
             const btn = document.getElementById('audio-btn');
@@ -1066,7 +1174,7 @@
             let wasSpeaking = isSpeaking;
             renderChapter();
             if (wasSpeaking) {
-                setTimeout(() => toggleAudio(), 400);
+                autoTimer=setTimeout(() => {if(!isSpeaking)toggleAudio()}, 400);
             }
         }
     }
