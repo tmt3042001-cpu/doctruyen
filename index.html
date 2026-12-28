@@ -326,7 +326,9 @@
     <button id="next-btn" class="nav-btn" onclick="changeChapter(1)">Chương Sau »</button>
 </div>
 <script>
-    const FILE_NAME = "Di The Ma Hoang_Phan_1.txt";
+    const isHC12 = new URLSearchParams(location.search).get('truyen') === 'hc12';
+    const progressPrefix = isHC12 ? 'hc12-' : '';
+    const FILE_NAME = isHC12 ? "Hoang Co Thanh The 12.txt" : "Di The Ma Hoang_Phan_1.txt";
 
     let chapters = [];
     let currentChapterIndex = 0;
@@ -372,7 +374,7 @@
             navigator.mediaSession.metadata = new MediaMetadata({
                 title: title,
                 artist: 'Thuận Đọc Truyện (Audio AI)',
-                album: localStorage.getItem('offline-story-name') || 'Dị Thế Ma Hoàng'
+                album: isHC12 ? 'Hoang Cổ Thánh Thể 12' : localStorage.getItem('offline-story-name') || 'Dị Thế Ma Hoàng'
             });
 
             // Lắng nghe sự kiện bấm nút trên AirPods / Màn hình khóa
@@ -582,7 +584,7 @@
         if (currentSentenceIndex >= sentenceArray.length) {
             isSpeaking = false;
             currentSentenceIndex = 0;
-            localStorage.removeItem('audio-progress-' + currentChapterIndex);
+            localStorage.removeItem(progressPrefix + 'audio-progress-' + currentChapterIndex);
             
             const btn = document.getElementById('audio-btn');
             if (btn) {
@@ -613,7 +615,7 @@
             if (isUserStopping) return; 
             
             currentSentenceIndex++;
-            localStorage.setItem('audio-progress-' + currentChapterIndex, currentSentenceIndex);
+            localStorage.setItem(progressPrefix + 'audio-progress-' + currentChapterIndex, currentSentenceIndex);
             
             let ratio = currentSentenceIndex / sentenceArray.length;
             let scrollHeight = document.documentElement.scrollHeight - window.innerHeight;
@@ -654,7 +656,7 @@
 
             sentenceArray = chunkText(fullText);
             
-            const savedProgress = localStorage.getItem('audio-progress-' + currentChapterIndex);
+            const savedProgress = localStorage.getItem(progressPrefix + 'audio-progress-' + currentChapterIndex);
             currentSentenceIndex = savedProgress ? parseInt(savedProgress) : 0;
             if (currentSentenceIndex >= sentenceArray.length) currentSentenceIndex = 0;
 
@@ -866,7 +868,7 @@
             });
         }
 
-        const savedChapter = localStorage.getItem('current-chapter-index');
+        const savedChapter = localStorage.getItem(progressPrefix + 'current-chapter-index');
         if (savedChapter && parseInt(savedChapter) < chapters.length && !isOffline) {
             currentChapterIndex = parseInt(savedChapter);
         } else {
@@ -898,7 +900,7 @@
                 localStorage.setItem('offline-story-name', file.name);
                 localStorage.removeItem('offline-story-content'); // dọn bản cũ (nếu có)
             }
-            localStorage.removeItem('current-chapter-index');
+            localStorage.removeItem(progressPrefix + 'current-chapter-index');
 
             const resetBtn = document.getElementById('reset-default-btn');
             if (resetBtn) resetBtn.style.display = 'inline-block';
@@ -922,7 +924,7 @@
         try { await idbDelete('offline-story-content'); } catch (e) { console.warn(e); }
         localStorage.removeItem('offline-story-content');
         localStorage.removeItem('offline-story-name');
-        localStorage.removeItem('current-chapter-index');
+        localStorage.removeItem(progressPrefix + 'current-chapter-index');
 
         const resetBtn = document.getElementById('reset-default-btn');
         if (resetBtn) resetBtn.style.display = 'none';
@@ -931,7 +933,7 @@
     }
 
     async function loadStoryFile() {
-        const savedOfflineContent = await getSavedOfflineStory();
+        const savedOfflineContent = isHC12 ? null : await getSavedOfflineStory();
         const savedOfflineName = localStorage.getItem('offline-story-name');
 
         if (savedOfflineContent) {
@@ -987,7 +989,7 @@
         setupMediaSession(chap.title);
         
         sentenceArray = chunkText(chap.content);
-        const savedProgress = localStorage.getItem('audio-progress-' + currentChapterIndex);
+        const savedProgress = localStorage.getItem(progressPrefix + 'audio-progress-' + currentChapterIndex);
         currentSentenceIndex = savedProgress ? parseInt(savedProgress) : 0;
         
         const prevBtn = document.getElementById('prev-btn');
@@ -996,7 +998,7 @@
         if (prevBtn) prevBtn.disabled = (currentChapterIndex === 0);
         if (nextBtn) nextBtn.disabled = (currentChapterIndex === chapters.length - 1);
         
-        localStorage.setItem('current-chapter-index', currentChapterIndex);
+        localStorage.setItem(progressPrefix + 'current-chapter-index', currentChapterIndex);
         
         if (currentSentenceIndex > 0 && sentenceArray.length > 0) {
             setTimeout(() => {
@@ -1025,7 +1027,7 @@
     function jumpToChapter(index) {
         if (index === currentChapterIndex) {
             currentSentenceIndex = 0;
-            localStorage.removeItem('audio-progress-' + currentChapterIndex);
+            localStorage.removeItem(progressPrefix + 'audio-progress-' + currentChapterIndex);
         }
         if (index >= 0 && index < chapters.length) {
             currentChapterIndex = index;
@@ -1034,6 +1036,13 @@
     }
 
     window.onload = () => {
+        if (isHC12) {
+            document.title = 'Hoang Cổ Thánh Thể 12';
+            const openFile = document.getElementById('offline-file-input').nextElementSibling;
+            openFile.title = 'Về trang đọc truyện chính';
+            openFile.textContent = '🏠';
+            openFile.onclick = () => location.assign(location.pathname);
+        }
         initSettings();
         loadStoryFile();
     };
