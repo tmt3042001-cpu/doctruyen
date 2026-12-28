@@ -245,6 +245,10 @@
             .fixed-navigation { border-radius: 0; padding: 10px; }
             .nav-btn { padding: 8px 14px; font-size: 13px; }
         }
+    
+        #books { max-width:100%; flex:1 1 190px; min-width:0; font-size:14px; font-weight:600; padding:7px 10px; border:1px solid var(--border-color); border-radius:7px; background:var(--bg-container); color:var(--text-color); }
+        #main-toolbar.hide-menu { top:calc(0px - var(--bar-height, 160px)); }
+        body { padding-top:calc(var(--bar-height, 150px) + 32px); }
     </style>
 </head>
 <body>
@@ -255,6 +259,11 @@
 
 <div class="toolbar" id="main-toolbar">
     <div class="pull-tab" id="pull-tab" onclick="toggleToolbarManual()">▲</div>
+<select id="books" aria-label="Chọn truyện" title="Chuyển truyện">
+    <option value="cc">Chung Cực Truyền Kỳ</option>
+    <option value="hc12">Hoang Cổ Thánh Thể 12</option>
+    <option value="home">Truyện gốc / Offline</option>
+</select>
 <!-- Nút chọn file ẩn và Nút bấm kích hoạt -->
 <input type="file" id="offline-file-input" accept=".txt" style="display: none;" onchange="loadOfflineStory(this)">
 <button class="tool-btn" onclick="document.getElementById('offline-file-input').click()" title="Mở file truyện từ máy">
@@ -326,9 +335,29 @@
     <button id="next-btn" class="nav-btn" onclick="changeChapter(1)">Chương Sau »</button>
 </div>
 <script>
-    const isHC12 = new URLSearchParams(location.search).get('truyen') === 'hc12';
-    const progressPrefix = isHC12 ? 'hc12-' : '';
-    const FILE_NAME = isHC12 ? "Hoang Co Thanh The 12.txt" : "Di The Ma Hoang_Phan_1.txt";
+    const requested = new URLSearchParams(location.search).get('truyen');
+    const book = ['hc12','cc'].includes(requested) ? requested : 'home';
+    const online = book !== 'home';
+    const progressPrefix = online ? book + '-' : '';
+    const FILE_NAME = {hc12:'Hoang Co Thanh The 12.txt',cc:'Chung Cuc Truyen Ky.txt',home:'Di The Ma Hoang_Phan_1.txt'}[book];
+    const books = document.getElementById('books');
+    const bookTitle = books.querySelector('option[value="' + book + '"]').textContent;
+    books.value = book;
+    window.addEventListener('pageshow', () => books.value = book);
+    books.onchange = () => {
+        const next = books.value;
+        if (synth) synth.cancel();
+        location.assign(location.pathname + (next === 'home' ? '' : '?truyen=' + next));
+    };
+    if (online) {
+        document.title = bookTitle;
+        document.getElementById('offline-file-input').nextElementSibling.style.display = 'none';
+    }
+    const bar = document.getElementById('main-toolbar');
+    const sizeBar = () => document.documentElement.style.setProperty('--bar-height', bar.offsetHeight + 'px');
+    sizeBar();
+    if (window.ResizeObserver) new ResizeObserver(sizeBar).observe(bar);
+
 
     let chapters = [];
     let currentChapterIndex = 0;
@@ -374,7 +403,7 @@
             navigator.mediaSession.metadata = new MediaMetadata({
                 title: title,
                 artist: 'Thuận Đọc Truyện (Audio AI)',
-                album: isHC12 ? 'Hoang Cổ Thánh Thể 12' : localStorage.getItem('offline-story-name') || 'Dị Thế Ma Hoàng'
+                album: online ? bookTitle : localStorage.getItem('offline-story-name') || 'Dị Thế Ma Hoàng'
             });
 
             // Lắng nghe sự kiện bấm nút trên AirPods / Màn hình khóa
@@ -514,6 +543,11 @@
                 if (idx === currentChapterIndex) item.classList.add('active');
                 else item.classList.remove('active');
             });
+            const active = items[currentChapterIndex];
+            if (active) {
+                const list = active.parentElement;
+                list.scrollTop += active.getBoundingClientRect().top - list.getBoundingClientRect().top - (list.clientHeight - active.offsetHeight) / 2;
+            }
         }
     }
 
@@ -823,7 +857,7 @@
     }
 
     function parseStoryText(text, isOffline = false, customTitle = null) {
-        const regex = /===\s*(.*?)\s*===/g;
+        const regex = online ? /^=== (Chương [^\r\n]+) ===\r?$/gm : /===\s*(.*?)\s*===/g;
         let matches = [];
         let match;
         
@@ -876,7 +910,17 @@
         }
         
         renderChapter();
+        if (online) {
+            const saved = JSON.parse(localStorage.getItem(progressPrefix+'scroll') || 'null');
+            if (saved && saved.chapter === currentChapterIndex && !currentSentenceIndex) {
+                requestAnimationFrame(() => window.scrollTo({top:saved.y,behavior:'instant'}));
+            }
+        }
     }
+
+    window.addEventListener('pagehide', () => {
+        if (online && chapters.length) localStorage.setItem(progressPrefix+'scroll', JSON.stringify({chapter:currentChapterIndex,y:window.scrollY}));
+    });
 
     function loadOfflineStory(input) {
         const file = input.files[0];
@@ -933,7 +977,7 @@
     }
 
     async function loadStoryFile() {
-        const savedOfflineContent = isHC12 ? null : await getSavedOfflineStory();
+        const savedOfflineContent = online ? null : await getSavedOfflineStory();
         const savedOfflineName = localStorage.getItem('offline-story-name');
 
         if (savedOfflineContent) {
@@ -983,6 +1027,8 @@
         const titleElem = document.getElementById('chapter-title');
         const contentElem = document.getElementById('chapter-content');
         
+        const tocHeading = document.querySelector('.toc-header h3');
+        if (tocHeading) tocHeading.innerText = 'Mục lục · ' + (currentChapterIndex + 1) + '/' + chapters.length;
         if (titleElem) titleElem.innerText = chap.title;
         if (contentElem) contentElem.innerText = chap.content;
         
@@ -1014,6 +1060,7 @@
     }
 
     function changeChapter(direction) {
+        if (currentChapterIndex + direction < 0 || currentChapterIndex + direction >= chapters.length) return;
         currentChapterIndex += direction;
         if (currentChapterIndex >= 0 && currentChapterIndex < chapters.length) {
             let wasSpeaking = isSpeaking;
@@ -1036,13 +1083,6 @@
     }
 
     window.onload = () => {
-        if (isHC12) {
-            document.title = 'Hoang Cổ Thánh Thể 12';
-            const openFile = document.getElementById('offline-file-input').nextElementSibling;
-            openFile.title = 'Về trang đọc truyện chính';
-            openFile.textContent = '🏠';
-            openFile.onclick = () => location.assign(location.pathname);
-        }
         initSettings();
         loadStoryFile();
     };
